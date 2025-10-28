@@ -126,9 +126,9 @@ class OpenAIChatCompletionsModel(Model):
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
             }
-
+            # logger.info(f"call :{message}")
             items = Converter.message_to_output_items(message) if message is not None else []
-
+            # logger.info(f"call :{items}")
             return ModelResponse(
                 output=items,
                 usage=usage,
@@ -228,7 +228,7 @@ class OpenAIChatCompletionsModel(Model):
         stream: bool = False,
         prompt: ResponsePromptParam | None = None,
     ) -> ChatCompletion | tuple[Response, AsyncStream[ChatCompletionChunk]]:
-        converted_messages = Converter.items_to_messages(input)
+        converted_messages = Converter.items_to_messages_vllm(input)
 
         if system_instructions:
             converted_messages.insert(
@@ -289,7 +289,38 @@ class OpenAIChatCompletionsModel(Model):
         )
 
         stream_param: Literal[True] | Omit = True if stream else omit
-
+        # logger.debug(json.dumps(converted_messages))
+        # logger.debug(f'{stream_options}, {response_format} {parallel_tool_calls} {tool_choice}')
+        # tools_param=openai_tools = tools = [
+        #         {
+        #             "type": "function",
+        #             "function":{
+        #                 "name": "search",
+        #                 "description": "Search in browser and return the format ID.[Title](URL) preview.",
+        #                 "parameters": {
+        #                     "type": "object",
+        #                     "properties": {
+        #                         "query": {"description": "Search query", "type": "string"},
+        #                     },
+        #                     "required": ["query"],
+        #                 },
+        #             }
+        #         },
+        #         {
+        #             "type": "function",
+        #             "function":{
+        #                 "name": "visit",
+        #                 "description": "You should call this tool when you need to visit a webpage returned from web_search and extract its content.",
+        #                 "parameters": {
+        #                     "type": "object",
+        #                     "properties": {
+        #                         "ID": {"description": "ID or URL of the link to open, the ID will be format from search ID.[Title](URL)", "type": ["integer", "string"]},
+        #                     },
+        #                     "required": ["ID"],
+        #                 },
+        #             }
+        #         }
+        #     ]
         ret = await self._get_client().chat.completions.create(
             model=self.model,
             messages=converted_messages,

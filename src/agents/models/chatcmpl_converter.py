@@ -48,6 +48,7 @@ from ..items import TResponseInputItem, TResponseOutputItem
 from ..model_settings import MCPToolChoice
 from ..tool import FunctionTool, Tool
 from .fake_id import FAKE_RESPONSES_ID
+from ..logger import logger
 
 
 class Converter:
@@ -96,9 +97,13 @@ class Converter:
         # Check if message is agents.extentions.models.litellm_model.InternalChatCompletionMessage
         # We can't actually import it here because litellm is an optional dependency
         # So we use hasattr to check for reasoning_content and thinking_blocks
+        # generate FAKE_RESPONSES_ID
+        import uuid
+        random_uuid = uuid.uuid4()
+        # response_id = uuid()
         if hasattr(message, "reasoning_content") and message.reasoning_content:
             reasoning_item = ResponseReasoningItem(
-                id=FAKE_RESPONSES_ID,
+                id=str(random_uuid),
                 summary=[Summary(text=message.reasoning_content, type="summary_text")],
                 type="reasoning",
             )
@@ -126,7 +131,7 @@ class Converter:
             items.append(reasoning_item)
 
         message_item = ResponseOutputMessage(
-            id=FAKE_RESPONSES_ID,
+            id=str(random_uuid),
             content=[],
             role="assistant",
             type="message",
@@ -151,7 +156,7 @@ class Converter:
                 if tool_call.type == "function":
                     items.append(
                         ResponseFunctionToolCall(
-                            id=FAKE_RESPONSES_ID,
+                            id=str(random_uuid),
                             call_id=tool_call.id,
                             arguments=tool_call.function.arguments,
                             name=tool_call.function.name,
@@ -159,6 +164,7 @@ class Converter:
                         )
                     )
                 elif tool_call.type == "custom":
+                    logger.info(f"custom tool-call : {tool_call}")
                     pass
 
         return items
@@ -304,6 +310,123 @@ class Converter:
         return out
 
     @classmethod
+    def items_to_messages_vllm(
+        cls,
+        items: str | Iterable[TResponseInputItem],
+        preserve_thinking_blocks: bool = False,
+    )-> list[ChatCompletionMessageParam]:
+        """
+        Convert a sequence of 'Item' objects into a list of ChatCompletionMessageParam.
+
+        Args:
+            items: A string or iterable of response input items to convert
+            preserve_thinking_blocks: Whether to preserve thinking blocks in tool calls
+                for reasoning models like Claude 4 Sonnet/Opus which support interleaved
+                thinking. When True, thinking blocks are reconstructed and included in
+                assistant messages with tool calls.
+
+        Rules:
+        - EasyInputMessage or InputMessage (role=user) => ChatCompletionUserMessageParam
+        - EasyInputMessage or InputMessage (role=system) => ChatCompletionSystemMessageParam
+        - EasyInputMessage or InputMessage (role=developer) => ChatCompletionDeveloperMessageParam
+        - InputMessage (role=assistant) => Start or flush a ChatCompletionAssistantMessageParam
+        - response_output_message => Also produces/flushes a ChatCompletionAssistantMessageParam
+        - tool calls get attached to the *current* assistant message, or create one if none.
+        - tool outputs => ChatCompletionToolMessageParam
+        """
+        # print("call items_to_messages_vllm")
+        if isinstance(items, str):
+            return [
+                ChatCompletionUserMessageParam(
+                    role="user",
+                    content=items,
+                )
+            ]
+        result = []
+        current_mess = None
+        tool_call_ids = []
+        tool_calls_in_queue = {
+
+        } # tool-call-id -> res
+        # import ipdb 
+        # ipdb.set_trace()
+        current_id = -1
+        for item in items:
+            if item.get("role", "") in ['user', 'system']:
+                result.append(
+                    {
+                        'role': item['role'],
+                        'content': cls.extract_all_content(item['content'])
+                    }
+                )
+            elif item.get("type",'None') == 'function_call_output':
+                # if item['call_id'] not in tool_calls_in_queue:
+                tool_calls_in_queue[item['call_id']] = item['output']
+        id_to_list_mess = {}
+        order_first = []
+        for index, item in enumerate(items):
+            # current_id = 
+            if item.get("role", "") in ['user', 'system']:
+                continue 
+            if item.get("type", "None") == 'function_call_output':
+                continue
+            if item['id'] not in id_to_list_mess:
+                order_first.append(item['id'])
+                id_to_list_mess[item['id']] = {
+                    'role': 'assistant',
+                    'content': "",
+                }
+            # id_to_list_mess[item['id']].append(item)
+
+            if item.get("type", 'None') == 'message':
+                # please we don't support reasoning
+                # print(item)
+                # content = item['content']['text'] # assistant content 
+                text = ""
+                for c in item['content']:
+                    if text=="":
+                        text=c['text']
+                    else:
+                        text = text + "\n" + c['text']
+                id_to_list_mess[item['id']]['content'] += text
+
+            else:
+                if item.get("type", 'None') == 'function_call':
+                    tool_call_id = item['call_id']
+                    if tool_call_id not in tool_call_ids:
+                        tool_call_ids.append(tool_call_id)
+                    
+                    if id_to_list_mess[item['id']].get("tool_calls", None) is None:
+                        id_to_list_mess[item['id']]['tool_calls'] = []
+                    id_to_list_mess[item['id']]['tool_calls'].append(
+                        {
+                            "id": item['call_id'],
+                            'function':{
+                                'name': item['name'],
+                                'arguments': item['arguments']
+                            },
+                            "type": "function"
+                        }
+                    )
+                else:
+                    raise ValueError(item)
+                        
+        for order_id in order_first:
+            mess = id_to_list_mess[order_id]
+            result.append(mess)
+            for tool_call in mess.get("tool_calls", []):
+                observation = tool_calls_in_queue[tool_call['id']]
+                result.append(
+                    {
+                        'role': 'tool',
+                        "tool_call_id": tool_call['id'],
+                        "content": observation,
+                    }
+                )
+        return result
+
+
+    @classmethod
     def items_to_messages(
         cls,
         items: str | Iterable[TResponseInputItem],
@@ -336,6 +459,14 @@ class Converter:
                     content=items,
                 )
             ]
+        # we 
+        # results = []
+        raise Exception("goto function")
+
+
+
+        # import ipdb 
+        # ipdb.set_trace()
 
         result: list[ChatCompletionMessageParam] = []
         current_assistant_msg: ChatCompletionAssistantMessageParam | None = None
